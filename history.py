@@ -11,6 +11,18 @@ import pytz
 import config as cfg
 import time
 
+# Elements to block to speed ts up ;-;
+block = {"image", "font", "media", "stylesheet"}
+
+row_js = """() => {
+const t = document.querySelector('pws-history-table[data-loaded="true"] table)
+if (!t) return false;
+return Array.from(t.querySelectorAll('tbody tr')).some(r => {
+    const c = r.querySelectorAll('td,th')
+    return c.length >= 10 && /\\d{1,2}:\\d{2}/.test(c[0].textContent);
+});
+}"""
+
 # Playwright
 from playwright.sync_api import (sync_playwright, Error as PlaywrightError, TimeoutError as PlaywrightTimeoutError)
 
@@ -82,24 +94,6 @@ def direction_to_degrees(value):
     text = DIRECTION_NAMES.get(text, text)
 
     return DIRECTIONS.get(text)
-
-# None filled dict
-def empty_result(date: str):
-    return {
-            "station_id": station_id,
-            "observed_at": scrap_time.isoformat(),
-            "temp": None,
-            "dewpoint": None,
-            "humidity": None,
-            "wind_speed": None,
-            "wind_gust": None,
-            "wind_dir": None,
-            "pressure": None,
-            "precip_rate": None,
-            "precip_accum": None,
-            "uv": None,
-            "solar": None
-        } 
 
 # csv
 def make_csv(station: str):
@@ -235,87 +229,52 @@ def parse_table(html, date):
 
     return records
 
-def scrape(base_url: str, date: str):
-    with sync_playwright() as p:
-        browser = p.chromium.launch(headless=True)
+def scrape(page, url, date):
+    try:
+        resp = page.goto(url, wait_until="domcontentloaded", timeout=15_000)
+        if resp and resp.status >= 400:
+            return []
+        page.get_by_text("Table", exact=True).click(timeout=5_000)
+        page.wait_for_function(row_js, timeout=6_000)
+        return parse_table(page.content(), date)
+    except (PlaywrightError, ValueError):
+        return None
 
-        try:
-            page = browser.new_page(
-                viewport={"width": 1440, "height": 1000}
-            )
+def done_dates(path):
+    if not path.exists():
+        return set()
+    with path.open(encoding="utf-8") as f:
+        return {r["date"] for r in csv.DictReader(f)}
 
-            try:
-                response = page.goto(
-                    base_url,
-                    wait_until="domcontentloaded",
-                    timeout=10_000,
-                )
+def route_
 
-                if response is not None and response.status >= 400:
-                    print(f"[SKIP] {date}: HTTP {response.status}")
-                    return []
+# Only one playwright session this time (not one for every single damn scrape. maybe thats why it took so long)
+with sync_playwright() as p:
+    browser = p.chromium_launch(headless=True)
+    ctx = browser.new_context(viewport={"width": 1440, "height": 1000})
+    ctx.route("**/*", route_filter)
 
-                page.get_by_text("Table", exact=True).click(
-                    timeout=3_000
-                )
-
-                page.wait_for_function(
-                    r"""
-                    () => {
-                        const table = document.querySelector(
-                            'pws-history-table[data-loaded="true"] table'
-                        );
-
-                        if (!table) return false;
-
-                        return Array.from(
-                            table.querySelectorAll("tbody tr")
-                        ).some(row => {
-                            const cells = row.querySelectorAll("td, th");
-
-                            return (
-                                cells.length >= 10 &&
-                                /\d{1,2}:\d{2}/.test(
-                                    cells[0].textContent
-                                )
-                            );
-                        });
-                    }
-                    """,
-                    timeout=5_000,
-                )
-
-                records = parse_table(page.content(), date)
-
-                print(f"[OK] {date}: {len(records)} observations")
-                return records
-
-            except (PlaywrightError, ValueError) as e:
-                print(
-                    f"[SKIP] {date}: table unavailable or invalid "
-                    f"({type(e).__name__})"
-                )
-                return []
-
-        finally:
-            browser.close()
-
-start_date = datetime(2026, 6, 1, 0)
-end_date = datetime(2026, 9, 1, 23)
-current_date = start_date
+start_date = datetime(2020, 2, 15, 0)
+end_date = datetime(2026, 12, 17, 23)
 
 for station in cfg.stations:
     file = make_csv(station)
+    current_date = start_date
     # go every hour from 202 to 2026
     while current_date <= end_date:
         date = f"{current_date.year}-{current_date.month}-{current_date.day}"
-        #print(date)
+        print(date)
         current_date += timedelta(days=1)
-        raw_records = scrape(base_url=f"{cfg.wu_base_url}{station}/table/{date}/{date}/daily", date=date)
-        records = [convert_record(record) for record in raw_records]
-        save_data(records, make_csv("KMJOCEAN178"), "KMJOCEAN178")
-        if records:
-            print(records[0])
+        raw_records = scrape(base_url=f"{cfg.wu_base_url}{station}/table/{date}/{date}/daily", date=date, station=station)
+        if raw_records:
+            records = [convert_record(record) for record in raw_records]
+        
+            if records:
+                save_data(records, make_csv(station), station)
+                print(records[0])
+        else: continue
+
+        if current_date >= end_date: break
 
 # raw_records = scrape(base_url=f"https://www.wunderground.com/dashboard/pws/KNJOCEAN178/table/2026-10-31/2026-10-31/daily", date="2026-10-31")
 # records = [convert_record(record) for record in raw_records]
