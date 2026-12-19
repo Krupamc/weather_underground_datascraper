@@ -15,7 +15,7 @@ import time
 block = {"image", "font", "media", "stylesheet"}
 
 row_js = """() => {
-const t = document.querySelector('pws-history-table[data-loaded="true"] table)
+const t = document.querySelector('pws-history-table[data-loaded="true"] table')
 if (!t) return false;
 return Array.from(t.querySelectorAll('tbody tr')).some(r => {
     const c = r.querySelectorAll('td,th')
@@ -237,7 +237,9 @@ def scrape(page, url, date):
         page.get_by_text("Table", exact=True).click(timeout=5_000)
         page.wait_for_function(row_js, timeout=6_000)
         return parse_table(page.content(), date)
-    except (PlaywrightError, ValueError):
+    except (PlaywrightError, ValueError) as e:
+        print(f"[Error] {date}: {type(e).__name__}: {str(e)[:120]}")
+        
         return None
 
 def done_dates(path):
@@ -246,35 +248,54 @@ def done_dates(path):
     with path.open(encoding="utf-8") as f:
         return {r["date"] for r in csv.DictReader(f)}
 
-def route_
+# Dont load useless junk
+def route_filter(route):
+    if route.request.resource_type in block:
+        route.abort()
+    else:
+        route.continue_()
 
 # Only one playwright session this time (not one for every single damn scrape. maybe thats why it took so long)
 with sync_playwright() as p:
-    browser = p.chromium_launch(headless=True)
+    browser = p.chromium.launch(headless=True)
     ctx = browser.new_context(viewport={"width": 1440, "height": 1000})
     ctx.route("**/*", route_filter)
+    page = ctx.new_page()
 
-start_date = datetime(2020, 2, 15, 0)
-end_date = datetime(2026, 12, 17, 23)
 
-for station in cfg.stations:
-    file = make_csv(station)
-    current_date = start_date
-    # go every hour from 202 to 2026
-    while current_date <= end_date:
-        date = f"{current_date.year}-{current_date.month}-{current_date.day}"
-        print(date)
-        current_date += timedelta(days=1)
-        raw_records = scrape(base_url=f"{cfg.wu_base_url}{station}/table/{date}/{date}/daily", date=date, station=station)
-        if raw_records:
-            records = [convert_record(record) for record in raw_records]
-        
-            if records:
-                save_data(records, make_csv(station), station)
-                print(records[0])
-        else: continue
+    start_date = datetime(2020, 2, 15, 0)
+    end_date = datetime(2026, 12, 17, 23)
 
-        if current_date >= end_date: break
+    stop_after = 60 # # of empty days before end
+
+    for station in cfg.stations:
+        path = make_csv(station)
+        seen = done_dates(path)
+        misses = 0
+        d = end_date
+        # go every hour in range backwards
+        while d >= start_date:
+            date = f"{d.year}-{d.month}-{d.day}"
+            d -= timedelta(days=1)
+            # Continue if scraped before
+            if date in seen:
+                misses=0
+                continue
+            print(date)
+            raw = scrape(page, f"{cfg.wu_base_url}{station}/table/{date}/{date}/daily", date)
+            
+            if not raw:
+                misses += 1
+                if misses >=stop_after:
+                    print(f"[Stop] {station}: {stop_after} empty days in a row, ending at {date}")
+                    break
+                continue
+
+            #misses = 0
+            save_data([convert_record(r) for r in raw], make_csv(station), station)
+
+    print(f"Misses: {misses}")
+    browser.close()
 
 # raw_records = scrape(base_url=f"https://www.wunderground.com/dashboard/pws/KNJOCEAN178/table/2026-10-31/2026-10-31/daily", date="2026-10-31")
 # records = [convert_record(record) for record in raw_records]
