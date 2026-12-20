@@ -264,9 +264,9 @@ with sync_playwright() as p:
 
 
     start_date = datetime(2020, 2, 15, 0)
-    end_date = datetime(2026, 12, 17, 23)
+    end_date = datetime(2024, 12, 31, 23)
 
-    stop_after = 60 # # of empty days before end
+    stop_after = 90 # # of empty days before end
 
     for station in cfg.stations:
         path = make_csv(station)
@@ -283,7 +283,7 @@ with sync_playwright() as p:
                 continue
             print(date)
             raw = scrape(page, f"{cfg.wu_base_url}{station}/table/{date}/{date}/daily", date)
-            
+        
             if not raw:
                 misses += 1
                 if misses >=stop_after:
